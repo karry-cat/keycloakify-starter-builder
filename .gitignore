@@ -1,0 +1,3 @@
+# Downloaded theme JARs — fetched during CI, not checked in
+themes/
+.idea/**

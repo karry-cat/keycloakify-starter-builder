@@ -1,0 +1,105 @@
+name: build-keycloak-image
+
+on:
+    repository_dispatch:
+        types: [theme-released]
+    workflow_dispatch:
+        inputs:
+            dry_run:
+                description: "Build without pushing (for testing)"
+                type: boolean
+                default: false
+
+permissions:
+    contents: read
+    packages: write
+
+env:
+    REGISTRY: ghcr.io
+    IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Read themes manifest
+              id: manifest
+              run: |
+                  echo "keycloak_version=$(jq -r '.keycloak_version' themes.json)" >> "$GITHUB_OUTPUT"
+
+            - name: Download theme JARs
+              env:
+                  GH_TOKEN: ${{ secrets.THEME_READ_TOKEN }}
+              run: |
+                  mkdir -p themes
+                  jq -c '.themes[]' themes.json | while read -r entry; do
+                    repo=$(echo "$entry" | jq -r '.repo')
+                    artifact_id=$(echo "$entry" | jq -r '.artifact_id')
+
+                    echo "::group::Downloading from $repo (artifact: $artifact_id)"
+
+                    # Get the latest release tag
+                    tag=$(gh release view --repo "$repo" --json tagName -q '.tagName')
+                    echo "Latest release: $tag"
+
+                    # Download the JAR matching the artifact_id
+                    gh release download "$tag" \
+                      --repo "$repo" \
+                      --pattern "${artifact_id}.jar" \
+                      --dir themes/
+
+                    echo "::endgroup::"
+                  done
+
+                  echo "--- Downloaded JARs ---"
+                  ls -la themes/
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v3
+
+            - name: Log in to GHCR
+              uses: docker/login-action@v3
+              with:
+                  registry: ${{ env.REGISTRY }}
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Generate image metadata
+              id: meta
+              uses: docker/metadata-action@v5
+              with:
+                  images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+                  tags: |
+                      type=sha,prefix=
+                      type=raw,value=latest
+
+            - name: Build and push
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  push: ${{ github.event.inputs.dry_run != 'true' }}
+                  tags: ${{ steps.meta.outputs.tags }}
+                  labels: ${{ steps.meta.outputs.labels }}
+                  build-args: |
+                      KEYCLOAK_VERSION=${{ steps.manifest.outputs.keycloak_version }}
+                  cache-from: type=gha
+                  cache-to: type=gha,mode=max
+
+            - name: Summary
+              run: |
+                  echo "## Build Summary" >> "$GITHUB_STEP_SUMMARY"
+                  echo "" >> "$GITHUB_STEP_SUMMARY"
+                  echo "**Keycloak version:** ${{ steps.manifest.outputs.keycloak_version }}" >> "$GITHUB_STEP_SUMMARY"
+                  echo "**Image tags:**" >> "$GITHUB_STEP_SUMMARY"
+                  echo '```' >> "$GITHUB_STEP_SUMMARY"
+                  echo "${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
+                  echo '```' >> "$GITHUB_STEP_SUMMARY"
+                  echo "" >> "$GITHUB_STEP_SUMMARY"
+                  echo "**Themes included:**" >> "$GITHUB_STEP_SUMMARY"
+                  ls themes/ | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+                  if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+                    echo "" >> "$GITHUB_STEP_SUMMARY"
+                    echo "**Triggered by:** \`${{ github.event.client_payload.repo }}\` release \`${{ github.event.client_payload.version }}\`" >> "$GITHUB_STEP_SUMMARY"
+                  fi

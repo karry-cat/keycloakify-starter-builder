@@ -1,0 +1,10 @@
+{
+  "$schema": "./themes.schema.json",
+  "keycloak_version": "26.0",
+  "themes": [
+    {
+      "repo": "karry-cat/keycloakify-starter-new",
+      "artifact_id": "keycloak-theme-example-corp"
+    }
+  ]
+}
