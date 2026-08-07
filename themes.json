@@ -5,6 +5,9 @@
     {
       "repo": "karry-cat/keycloakify-starter-new",
       "artifact_id": "keycloak-theme-example-corp"
+    },
+    { "repo": "karry-cat/keycloak-group-role-mapper",
+      "artifact_id": "keycloak-group-role-mapper"
     }
   ]
 }
