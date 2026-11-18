@@ -3,11 +3,14 @@
   "keycloak_version": "26.4.2@sha256:3617b09bb4b7510a8d8d9b9fc5707399e2d70688dbcc2f8fb013a144829be1b9",
   "themes": [
     {
-      "repo": "intellipost-cn/keycloakify-starter-new",
+      "repo": "karry-cat/keycloakify-starter-new",
       "artifact_id": "keycloak-theme-example-corp"
     },
-    { "repo": "intellipost-cn/keycloak-group-role-mapper",
+    { "repo": "karry-cat/keycloak-group-role-mapper",
       "artifact_id": "keycloak-group-role-mapper"
+    },
+    { "repo": "karry-cat/iot-campus-admin-login-front",
+      "artifact_id": "iot-campus-admin-login-front"
     }
   ]
 }
