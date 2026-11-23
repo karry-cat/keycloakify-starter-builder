@@ -1,0 +1,56 @@
+name: pin theme version
+
+# Receives a theme release and does exactly one thing: record the released tag
+# in themes.json and push that commit. Building is not its business — it hands
+# the new commit to build-image.yaml.
+
+on:
+    repository_dispatch:
+        types: [theme-released]
+
+permissions:
+    contents: read
+
+# One pin at a time: two releases landing together would otherwise fight over
+# the same branch tip.
+concurrency:
+    group: pin-theme-${{ github.ref }}
+    cancel-in-progress: false
+
+defaults:
+    run:
+        shell: bash
+
+jobs:
+    pin:
+        runs-on: ubuntu-latest
+        outputs:
+            changed: ${{ steps.pin.outputs.changed }}
+            revision: ${{ steps.pin.outputs.revision }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  # Full history so the retry can rebase onto a concurrent pin.
+                  fetch-depth: 0
+
+            - name: Pin released version
+              id: pin
+              env:
+                  GH_TOKEN: ${{ secrets.THEME_READ_TOKEN }}
+                  RELEASE_REPO: ${{ github.event.client_payload.repo }}
+                  RELEASE_VERSION: ${{ github.event.client_payload.version }}
+                  RELEASE_ARTIFACT: ${{ github.event.client_payload.artifact_id }}
+              run: bash scripts/pin-release.sh
+
+    build:
+        needs: pin
+        # A commit pushed with GITHUB_TOKEN does not fire a `push` event, so the
+        # build is called explicitly. `changed=false` means nothing to rebuild.
+        if: needs.pin.outputs.changed == 'true'
+        permissions:
+            contents: read
+            packages: write
+        uses: ./.github/workflows/build-image.yaml
+        with:
+            ref: ${{ needs.pin.outputs.revision }}
+        secrets: inherit

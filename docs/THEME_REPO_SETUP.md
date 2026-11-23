@@ -41,14 +41,45 @@ Configure these in your theme repo's GitHub Settings:
 
 ## 4. Register in Builder Manifest
 
-Add your theme to `themes.json` in the builder repo:
+Add your theme to `themes.json` in the builder repo, with the release tag to bake in:
 
 ```json
 {
   "repo": "your-org/keycloakify-theme-your-tenant",
-  "artifact_id": "keycloak-theme-your-tenant"
+  "artifact_id": "keycloak-theme-your-tenant",
+  "version": "v1.0.0"
 }
 ```
+
+After that, every release dispatch moves `version` forward automatically (the pin job commits it).
+Edit the field by hand only to roll back or to adopt a repo that has never dispatched — a manual
+commit to `themes.json` builds on its own, no dispatch needed.
+
+## 5. Dispatch Payload Contract
+
+The `notify_builder` job must send all three fields:
+
+```json
+{
+  "repo": "${{ github.repository }}",
+  "version": "v${{ needs.check_if_version_upgraded.outputs.to_version }}",
+  "artifact_id": "${{ env.ARTIFACT_ID }}"
+}
+```
+
+| Field | Required | Builder behaviour |
+|-------|----------|-------------------|
+| `repo` | yes | Must exist in `themes.json`, otherwise the run fails with a message naming the repo |
+| `version` | yes | Must match an existing non-draft release that contains `{artifact_id}.jar`; prereleases are skipped |
+| `artifact_id` | no (falls back to the manifest) | Must match the `artifact_id` in `themes.json` |
+
+Consequences worth knowing:
+
+- **Only dispatch from a real release.** The builder never looks at "latest", so an event that fires before the release asset is uploaded fails rather than fetching whatever exists.
+- **A repeated version is a no-op.** If `themes.json` already pins that tag, nothing is committed and no image is built. Re-sending the event is safe.
+- **`SNAPSHOT` versions are skipped.** Publish a real version to roll a theme into the image.
+- The release asset must be named exactly `{artifact_id}.jar` — the builder requests that filename by pattern.
+- The dispatch token must belong to an identity that can push to the builder's default branch, or the pin job fails after three push attempts. If that branch is protected, allow the bot to bypass it.
 
 ## Naming Convention
 

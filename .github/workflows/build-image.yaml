@@ -1,8 +1,38 @@
-name: build-keycloak-image
+name: build image
+
+# Builds the Keycloak image from whatever themes.json pins.
+#
+# This workflow is a pure function of committed state: it never talks to a
+# theme repo's release API to decide *what* to build, so a hand edit, a
+# rollback, and a theme release all take the same path.
+#
+# Reached three ways:
+#   push to main        hand edits to the manifest, the Dockerfile, or this file
+#   workflow_call       from pin-theme.yaml, right after it commits a pin.
+#                       (A push made with GITHUB_TOKEN does not trigger
+#                       workflows, so the pin workflow calls this explicitly
+#                       instead of relying on the push event.)
+#   workflow_dispatch   manual rebuild of the current manifest
 
 on:
-    repository_dispatch:
-        types: [theme-released]
+    push:
+        branches: [main]
+        paths:
+            - themes.json
+            - Dockerfile
+            - .dockerignore
+            - scripts/manifest.sh
+            - .github/workflows/build-image.yaml
+    workflow_call:
+        inputs:
+            ref:
+                description: "Commit to build (defaults to the triggering commit)"
+                type: string
+                required: false
+            dry_run:
+                description: "Build without pushing"
+                type: boolean
+                default: false
     workflow_dispatch:
         inputs:
             dry_run:
@@ -18,48 +48,83 @@ env:
     REGISTRY: ghcr.io
     IMAGE_NAME: ${{ github.repository }}
 
+# Serialize: builds publishing `latest` must not finish out of order, or an
+# older manifest could win the tag.
+concurrency:
+    group: build-image-${{ github.ref }}
+    cancel-in-progress: false
+
+defaults:
+    run:
+        shell: bash
+
 jobs:
     build:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
+              with:
+                  # On a push there is no `inputs` context at all and it resolves
+                  # to '' — hence the || fallback rather than a declared default.
+                  ref: ${{ inputs.ref || github.sha }}
 
-            - name: Read themes manifest
-              id: manifest
+            - name: Validate manifest
+              run: bash scripts/manifest.sh validate
+
+            - name: Resolve build commit
+              id: commit
               run: |
-                  echo "keycloak_version=$(jq -r '.keycloak_version' themes.json)" >> "$GITHUB_OUTPUT"
+                  set -euo pipefail
+                  echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+                  echo "short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
-            - name: Download theme JARs
+            - name: Read Keycloak version
+              id: manifest
+              run: echo "keycloak_version=$(bash scripts/manifest.sh keycloak-version)" >> "$GITHUB_OUTPUT"
+
+            - name: Download pinned JARs
+              id: jars
               env:
                   GH_TOKEN: ${{ secrets.THEME_READ_TOKEN }}
               run: |
+                  set -euo pipefail
+
                   mkdir -p themes
-                  jq -c '.themes[]' themes.json | while read -r entry; do
-                    repo=$(echo "$entry" | jq -r '.repo')
-                    artifact_id=$(echo "$entry" | jq -r '.artifact_id')
+                  pinned_jars="$RUNNER_TEMP/pinned-jars.tsv"
+                  : > "$pinned_jars"
 
-                    echo "::group::Downloading from $repo (artifact: $artifact_id)"
+                  # Read from process substitution, not `... | while read`: a
+                  # pipeline would run this loop in a subshell, where `exit 1`
+                  # fails to fail the step.
+                  while IFS=$'\t' read -r repo artifact version; do
+                      echo "::group::$repo @ $version"
 
-                    # Get the latest release tag
-                    tag=$(gh release view --repo "$repo" --json tagName -q '.tagName')
-                    echo "Latest release: $tag"
+                      tmp=$(mktemp -d)
+                      gh release download "$version" \
+                          --repo "$repo" \
+                          --pattern "${artifact}.jar" \
+                          --dir "$tmp"
 
-                    # Download the JAR matching the artifact_id
-                    gh release download "$tag" \
-                      --repo "$repo" \
-                      --pattern "${artifact_id}.jar" \
-                      --dir themes/
+                      jar="$tmp/${artifact}.jar"
+                      [ -s "$jar" ] || { echo "::error::${artifact}.jar is missing or empty in $repo@$version"; exit 1; }
+                      unzip -l "$jar" META-INF/MANIFEST.MF > /dev/null 2>&1 \
+                          || { echo "::error::${artifact}.jar from $repo@$version is not a valid JAR"; exit 1; }
 
-                    echo "::endgroup::"
-                  done
+                      digest=$(sha256sum "$jar" | cut -d' ' -f1)
+                      mv "$jar" "themes/${artifact}.jar"
+                      printf '%s\t%s\t%s\t%s\n' "$repo" "$artifact" "$version" "$digest" >> "$pinned_jars"
 
-                  echo "--- Downloaded JARs ---"
-                  ls -la themes/
+                      echo "sha256  $digest"
+                      echo "::endgroup::"
+                  done < <(bash scripts/manifest.sh pins)
+
+                  echo "pinned_jars=$pinned_jars" >> "$GITHUB_OUTPUT"
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v3
 
             - name: Log in to GHCR
+              if: ${{ inputs.dry_run != true }}
               uses: docker/login-action@v3
               with:
                   registry: ${{ env.REGISTRY }}
@@ -71,15 +136,17 @@ jobs:
               uses: docker/metadata-action@v5
               with:
                   images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+                  # sha-<manifest commit> so one tag can never mean two sets of
+                  # JARs: the commit is the manifest that pins the versions.
                   tags: |
-                      type=sha,prefix=
+                      type=raw,value=sha-${{ steps.commit.outputs.short }}
                       type=raw,value=latest
 
             - name: Build and push
               uses: docker/build-push-action@v6
               with:
                   context: .
-                  push: ${{ github.event.inputs.dry_run != 'true' }}
+                  push: ${{ inputs.dry_run != true }}
                   tags: ${{ steps.meta.outputs.tags }}
                   labels: ${{ steps.meta.outputs.labels }}
                   build-args: |
@@ -88,18 +155,11 @@ jobs:
                   cache-to: type=gha,mode=max
 
             - name: Summary
-              run: |
-                  echo "## Build Summary" >> "$GITHUB_STEP_SUMMARY"
-                  echo "" >> "$GITHUB_STEP_SUMMARY"
-                  echo "**Keycloak version:** ${{ steps.manifest.outputs.keycloak_version }}" >> "$GITHUB_STEP_SUMMARY"
-                  echo "**Image tags:**" >> "$GITHUB_STEP_SUMMARY"
-                  echo '```' >> "$GITHUB_STEP_SUMMARY"
-                  echo "${{ steps.meta.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"
-                  echo '```' >> "$GITHUB_STEP_SUMMARY"
-                  echo "" >> "$GITHUB_STEP_SUMMARY"
-                  echo "**Themes included:**" >> "$GITHUB_STEP_SUMMARY"
-                  ls themes/ | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
-                  if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
-                    echo "" >> "$GITHUB_STEP_SUMMARY"
-                    echo "**Triggered by:** \`${{ github.event.client_payload.repo }}\` release \`${{ github.event.client_payload.version }}\`" >> "$GITHUB_STEP_SUMMARY"
-                  fi
+              if: always() && steps.jars.outcome == 'success'
+              env:
+                  PINNED_JARS: ${{ steps.jars.outputs.pinned_jars }}
+                  KEYCLOAK_VERSION: ${{ steps.manifest.outputs.keycloak_version }}
+                  IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+                  MANIFEST_COMMIT: ${{ steps.commit.outputs.sha }}
+                  PUSHED: ${{ inputs.dry_run != true }}
+              run: bash scripts/summary.sh

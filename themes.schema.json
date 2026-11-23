@@ -3,15 +3,19 @@
   "type": "object",
   "required": ["keycloak_version", "themes"],
   "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Editor hint pointing at this file; validation ignores it"
+    },
     "keycloak_version": {
       "type": "string",
-      "description": "Base Keycloak image version tag (e.g., '26.0')"
+      "description": "Base Keycloak image reference: tag, optionally digest-pinned (e.g. '26.4.2@sha256:...')"
     },
     "themes": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["repo", "artifact_id"],
+        "required": ["repo", "artifact_id", "version"],
         "properties": {
           "repo": {
             "type": "string",
@@ -20,6 +24,11 @@
           "artifact_id": {
             "type": "string",
             "description": "JAR artifact prefix — must match the artifactId in the theme's vite.config.ts"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^v?[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$",
+            "description": "Exact GitHub release tag of that theme (e.g., 'v1.1.1'). Never 'latest' or a branch name — a wrong or missing asset must fail the build, not silently resolve to something else."
           }
         },
         "additionalProperties": false

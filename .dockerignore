@@ -2,5 +2,6 @@
 .github
 .idea
 docs
+scripts
 *.md
 themes.schema.json

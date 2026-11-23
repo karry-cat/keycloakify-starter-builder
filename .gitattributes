@@ -1,0 +1,6 @@
+# Repo is edited on Windows, built on Linux. Keep every text file LF so a
+# CRLF checkout cannot break the bash `run:` blocks or shell scripts.
+* text=auto eol=lf
+
+# Downloaded theme/provider JARs are binary and never committed anyway.
+*.jar binary

@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
 
-ARG KEYCLOAK_VERSION=26.0
+# Always supplied by CI from themes.json (`keycloak_version`, digest-pinned).
+# Deliberately has no default: a local build must state the base explicitly
+# rather than silently fall back to a stale version.
+ARG KEYCLOAK_VERSION
 
 # ---------------------------------------------------------------------------
 # Stage 1: Build optimized Keycloak with all theme providers
