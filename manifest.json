@@ -41,6 +41,23 @@
           "sha256": "7f5dc1871979678e2d4ea05b8eb76c2627daaf5e07012bdb932cd96b772d8a7d"
         }
       ]
+    },
+    {
+      "repo": "karry-cat/keycloak-customize-login",
+      "kind": "bundle",
+      "version": "v1.0.2",
+      "artifacts": [
+        {
+          "name": "spi-login-common.jar"
+        },
+        {
+          "name": "spi-login-sms.jar"
+        },
+        {
+          "name": "iot-campus-login-theme.jar"
+        }
+      ],
+      "providers": ["sms-login", "sms-password-login"]
     }
   ]
 }
