@@ -10,7 +10,7 @@ ARG KEYCLOAK_VERSION
 # ---------------------------------------------------------------------------
 FROM quay.io/keycloak/keycloak:${KEYCLOAK_VERSION} AS builder
 
-COPY themes/ /opt/keycloak/providers/
+COPY providers/ /opt/keycloak/providers/
 
 RUN /opt/keycloak/bin/kc.sh build
 
