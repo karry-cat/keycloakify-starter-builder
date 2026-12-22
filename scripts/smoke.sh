@@ -8,11 +8,13 @@
 # check and fails here — which is the point.
 #
 # Usage: bash scripts/smoke.sh <image-ref>
-# Env:   EXPECTED_PROVIDERS  newline-separated provider ids (may be empty)
+# Env:   EXPECTED_PROVIDERS  provider ids, separated by commas, spaces or newlines (may be empty)
 set -euo pipefail
 
 image=${1:?usage: smoke.sh <image-ref>}
-expected=${EXPECTED_PROVIDERS:-}
+# Callers pass a comma-separated list (EXPECTED_PROVIDERS: a,b,c); accept
+# newlines and spaces too. One id per line from here on.
+expected=$(printf '%s' "${EXPECTED_PROVIDERS:-}" | tr ', ' '\n\n' | sed '/^[[:space:]]*$/d')
 base=http://127.0.0.1:18080
 container=kc-smoke-$$
 
