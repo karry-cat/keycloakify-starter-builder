@@ -34,10 +34,11 @@
     {
       "repo": "karry-cat/iot-campus-admin-login-front",
       "kind": "theme",
-      "version": "v1.0.1",
+      "version": "v1.0.2",
       "artifacts": [
         {
-          "name": "iot-campus-admin-login-front.jar"
+          "name": "iot-campus-admin-login-front.jar",
+          "sha256": "7f5dc1871979678e2d4ea05b8eb76c2627daaf5e07012bdb932cd96b772d8a7d"
         }
       ]
     }
