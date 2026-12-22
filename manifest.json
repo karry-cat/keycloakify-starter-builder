@@ -45,19 +45,25 @@
     {
       "repo": "karry-cat/keycloak-customize-login",
       "kind": "bundle",
-      "version": "v1.0.2",
+      "version": "v1.0.3",
       "artifacts": [
         {
-          "name": "spi-login-common.jar"
+          "name": "spi-login-common.jar",
+          "sha256": "0acef71b0a26f0dd7e25b488c977865b96d329ccc7933fbddaeb892a17a95e49"
         },
         {
-          "name": "spi-login-sms.jar"
+          "name": "spi-login-sms.jar",
+          "sha256": "e05d94be0b2e22ffc550f4fe4bf1e3d5368486811554f5906e09221d11565b11"
         },
         {
-          "name": "iot-campus-login-theme.jar"
+          "name": "iot-campus-login-theme.jar",
+          "sha256": "bb63c6a3bf3536b7a0de9d1e4e16a91ba61a47d9607db22ba4eab296a5ccbc1f"
         }
       ],
-      "providers": ["sms-login", "sms-password-login"]
+      "providers": [
+        "sms-login",
+        "sms-password-login"
+      ]
     }
   ]
 }
