@@ -42,6 +42,14 @@ jobs:
         permissions:
             contents: write
         steps:
+            # gh release create --generate-notes reads the git history to find
+            # the previous tag, so the runner needs a checkout. Full history and
+            # tags, not the default shallow clone.
+            - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
+                  persist-credentials: false
+
             - name: Download release files
               uses: actions/download-artifact@v4
               with:
