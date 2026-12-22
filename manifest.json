@@ -9,11 +9,11 @@
     {
       "repo": "karry-cat/keycloakify-starter-new",
       "kind": "theme",
-      "version": "v0.0.2",
+      "version": "v0.0.3",
       "artifacts": [
         {
           "name": "keycloak-theme-example-corp.jar",
-          "sha256": "298de6cc56fd94bdc00b8e88d0174b225f694678998b997ddec2bc12f1e1c62e"
+          "sha256": "eea2d762cf4be5b533c8bffc5e1eaa75e3ff1af08618a94cb99d159142db7284"
         }
       ]
     },
