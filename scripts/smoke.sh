@@ -49,8 +49,10 @@ token=$(curl -fsS -X POST "$base/realms/master/protocol/openid-connect/token" \
     -d grant_type=password -d client_id=admin-cli \
     -d username=admin -d password=smoke-admin-only | jq -r .access_token)
 
+# serverinfo shape: providers[<spi>] = { internal, providers: { <provider id>: {...} } }.
+# The provider id is the map key; the entry object only carries order/operationalInfo.
 registered=$(curl -fsS -H "Authorization: Bearer $token" "$base/admin/serverinfo" \
-    | jq -r '.providers[][]? | objects | .id // empty' | sort -u)
+    | jq -r '(.providers // {}) | to_entries[] | (.value.providers // {}) | keys[]' | sort -u)
 
 missing=0
 while IFS= read -r id; do
