@@ -50,7 +50,7 @@ token=$(curl -fsS -X POST "$base/realms/master/protocol/openid-connect/token" \
     -d username=admin -d password=smoke-admin-only | jq -r .access_token)
 
 registered=$(curl -fsS -H "Authorization: Bearer $token" "$base/admin/serverinfo" \
-    | jq -r '.providers[][] | .id // empty' | sort -u)
+    | jq -r '.providers[][]? | objects | .id // empty' | sort -u)
 
 missing=0
 while IFS= read -r id; do
