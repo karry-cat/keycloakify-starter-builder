@@ -1,110 +1,127 @@
 # keycloakify-starter-builder
 
-Builds a custom Keycloak Docker image containing all tenant theme and provider JARs from their
-respective repos.
+Builds a custom Keycloak Docker image from the exact release artifacts pinned in `manifest.json`.
 
-## How It Works
+## How it works
 
 ```
-Theme Repo A ──release──▶ repository_dispatch ──▶ pin-theme.yaml ──┐
-Theme Repo B ──release──▶ repository_dispatch ──────────────────────┤
-                                                                   ▼
-                                              commit: themes.json version bump
-                                                                   │
-                                                                   ▼
-                                              build-image.yaml ──▶ ghcr.io image
+Unit repo A ──release──▶ repository_dispatch ──▶ pin-unit.yaml ──┐
+Unit repo B ──release──▶ repository_dispatch ────────────────────┤
+                                                                 ▼
+                                        commit: manifest.json version + sha256
+                                                                 │
+                                                                 ▼
+                                        build-image.yaml ──▶ verified JARs
+                                                                 │
+                                          build ─▶ smoke test ─▶ push ghcr.io
 ```
 
-Two workflows, one responsibility each:
+A **unit** is one repository released as a set of artifacts that must move together:
+a provider (`provider`), a keycloakify theme (`theme`), or both (`bundle`). The theme
+templates and the authenticator that renders them are one contract, so they are one unit.
 
-**`pin-theme.yaml`** receives the `theme-released` event and does exactly one thing: verify the
-release (exists, published, actually contains `{artifact_id}.jar`), then commit `version: <tag>`
-into `themes.json`. That pin is reviewable in `git log` and revertable.
+Three workflows, one responsibility each:
 
-**`build-image.yaml`** never asks a theme repo what its latest release is. It reads `themes.json`
-and fetches exactly those tags, builds the image, and pushes it. It is triggered by the pin
-workflow, by a push to `main` that touches the manifest, Dockerfile, `.dockerignore`,
-`scripts/manifest.sh` or the workflow itself, and by manual dispatch.
+- **`pin-unit.yaml`** receives the `unit-released` event and does exactly one thing: verify the
+  release (exists, published, not a prerelease, contains every declared artifact), download the
+  artifacts, compute their sha256, then commit the version and digests into `manifest.json`.
+  The pin is reviewable in `git log` and revertable.
+- **`build-image.yaml`** never asks a unit repo what its latest release is. It reads
+  `manifest.json`, downloads exactly those tags, verifies every recorded sha256, builds the
+  image, boots it in a smoke test, and pushes it. It is triggered by the pin workflow, by a
+  push to `main` touching the manifest, Dockerfile, or scripts, and by manual dispatch.
+- **`release-unit.yaml`** is a reusable workflow the unit repos call after they build and
+  test. It creates the GitHub release and dispatches `unit-released` to this repo — the only
+  copy of that contract.
 
-Nothing in the image is resolved at build time — `themes.json` is the whole input. Re-running any
-commit of this repo rebuilds the same image contents, and the image is tagged
-`sha-<manifest commit>` plus `latest`.
+The image is tagged `sha-<full manifest commit>` only. There is no mutable `latest` and no
+concurrency group: two builds can never overwrite each other, so no event has to be dropped
+or reordered. A rollback is a manifest edit or a revert.
 
-Every build writes a summary listing each theme/provider with its exact version and JAR SHA-256.
+Every build writes a summary listing each artifact with its exact version and JAR SHA-256.
 
-See `docs/ARCHITECTURE.md` for why the split looks like this (including why the pin workflow calls
-the build instead of relying on the commit to trigger it).
+See `docs/ARCHITECTURE.md` for why the split looks like this, and
+`docs/THEME_REPO_SETUP.md` for how a unit repo connects to it.
 
-## Adding a New Theme
+## Adding a unit
 
-1. Add an entry to `themes.json`, with the release tag you want baked in:
+1. Add an entry to `manifest.json` with the release tag you want baked in:
    ```json
    {
-     "repo": "your-org/keycloakify-theme-new-tenant",
-     "artifact_id": "keycloak-theme-new-tenant",
-     "version": "v1.0.0"
+     "repo": "your-org/keycloak-customize-login",
+     "kind": "bundle",
+     "version": "v1.0.0",
+     "artifacts": [
+       { "name": "spi-login-common.jar" },
+       { "name": "spi-login-sms.jar" },
+       { "name": "iot-campus-login-theme.jar" }
+     ],
+     "providers": ["sms-login", "sms-password-login"]
    }
    ```
-2. In the theme repo, ensure:
-   - `vite.config.ts` sets `keycloakVersionTargets` with JAR name matching `{artifact_id}.jar`.
-   - The CI workflow includes the `notify_builder` job (see `docs/THEME_REPO_SETUP.md`).
-   - The repo has `BUILDER_DISPATCH_TOKEN` secret and `BUILDER_REPO` variable configured.
+   The next pin fills in the sha256 values; until then the build warns for the missing
+   digests. `sha256` is verified on every build once present.
+2. In the unit repo, follow `docs/THEME_REPO_SETUP.md` (tag-driven release, reusable publish
+   workflow, builder token).
 
-From then on the `version` field maintains itself: each release dispatch moves it forward. Edit it
-by hand only to roll back or to adopt a repo that has never dispatched.
+From then on the `version` and digests maintain themselves: each release dispatch updates the
+entry. Edit them by hand only to roll back or to adopt a repo that has never dispatched.
 
-## Version Pinning
+## Manifest rules
 
-`version` must be an exact release tag (e.g. `v1.1.1`) — never `latest`, a branch, or a floating
-ref. `scripts/manifest.sh validate` rejects those, along with duplicate `artifact_id`s (which would
-silently overwrite one JAR with another), before anything is downloaded.
+`bash scripts/manifest.sh validate` (the same check CI runs) rejects:
 
-On a theme release the pin workflow checks the payload's repo and `artifact_id` against the
-manifest (an unknown repo fails loudly, so a typo'd `BUILDER_REPO` surfaces immediately), checks
-the release is publishable, skips prereleases (the theme CI marks `SNAPSHOT` versions as
-prereleases), and commits the pin.
+- a missing or non-`sha256:` Keycloak digest, and a non-exact Keycloak tag;
+- a version that is not an exact `vX.Y.Z` tag (never `latest`, a branch, or `HEAD`);
+- an unknown `kind`, or a unit without artifacts;
+- duplicate artifact filenames across units (one would silently overwrite the other in
+  `providers/`);
+- malformed sha256 values.
 
-A repeated dispatch for a version that is already pinned is a no-op: nothing is committed and
-nothing is built.
+`manifest.schema.json` describes the same shape for editors.
 
-The bot needs push access to the default branch. If `main` is protected, allow
-`github-actions[bot]` to bypass it, or the pin step fails after three push attempts.
+## Rolling back a unit
 
-## Rolling Back a Theme
+Revert the pin commit (or set `version` back by hand) and push. The build runs from the
+manifest — no dispatch, no "latest".
 
-Revert the pin commit (or set `version` back by hand) and push. The build runs from the manifest —
-no dispatch, no "latest".
-
-## Required Secrets & Variables
+## Required secrets and variables
 
 ### This repo (builder)
+
 | Name | Purpose |
 |------|---------|
-| `THEME_READ_TOKEN` | PAT with `repo` scope to read releases from private theme repos. Not needed if theme repos are public. |
+| `THEME_READ_TOKEN` | PAT with `repo` scope to read releases from private unit repos. Not needed if unit repos are public. |
 
-### Each theme repo
+### Each unit repo
+
 | Name | Type | Purpose |
 |------|------|---------|
-| `BUILDER_DISPATCH_TOKEN` | Secret | PAT with `repo` scope to dispatch events to this builder repo |
-| `BUILDER_REPO` | Variable | `owner/repo` path of this builder (e.g., `your-org/keycloakify-starter-builder`) |
+| `BUILDER_DISPATCH_TOKEN` | Secret | PAT with `repo` scope that can dispatch events to this builder repo |
+| `BUILDER_REPO` | Variable (optional) | `owner/repo` of this builder; defaults to `karry-cat/keycloakify-starter-builder` |
 
-## Manual Trigger
+The release job calls `release-unit.yaml` in this repo; a private builder repo must allow the
+unit repos to use its workflows.
 
-Rebuild at any time via `workflow_dispatch` (Actions tab → "build image" → Run workflow).
-Use `dry_run: true` to build without pushing.
+## Manual trigger
 
-## Updating Keycloak Version
+Rebuild at any time via `workflow_dispatch` (Actions → "build image" → Run workflow).
+`dry_run: true` builds and smoke-tests without pushing.
 
-Edit `keycloak_version` in `themes.json` and push — the build triggers on its own. Keep it
-digest-pinned (`26.4.2@sha256:…`) so a moved upstream tag cannot change the base layer silently.
+## Updating Keycloak version
+
+Edit `keycloak.version` and `keycloak.digest` in `manifest.json` and push — the build triggers
+on its own. Both fields are required: a moved upstream tag cannot change the base layer
+silently. Unit repos must compile against the same `keycloak.version`.
 
 ## Scripts
 
 | File | Purpose |
 |------|---------|
-| `scripts/manifest.sh` | validate/read/write `themes.json`; run `bash scripts/manifest.sh` for usage |
+| `scripts/manifest.sh` | validate/read/write `manifest.json`; run `bash scripts/manifest.sh` for usage |
 | `scripts/pin-release.sh` | the pin job's logic, runnable locally with a `GH_TOKEN` |
+| `scripts/smoke.sh` | boots the built image and checks the expected provider ids are registered |
 | `scripts/summary.sh` | renders the version/checksum table |
 
-All of them run locally, which is the point: `bash scripts/manifest.sh validate` is the same check
-CI runs.
+All of them run locally, which is the point: `bash scripts/manifest.sh validate` is the same
+check CI runs.

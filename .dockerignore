@@ -4,4 +4,4 @@
 docs
 scripts
 *.md
-themes.schema.json
+manifest.schema.json

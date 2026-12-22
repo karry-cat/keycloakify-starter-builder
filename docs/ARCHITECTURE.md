@@ -1,151 +1,150 @@
 # Architecture
 
-## System Overview
+## System overview
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│                         Theme Repos (N repos)                        │
+│                     Unit repos (one release unit each)               │
 │                                                                      │
-│  keycloakify-theme-acme/     keycloak-group-role-mapper/     ...     │
-│  ├── src/login/              ├── src/main/java/                      │
-│  ├── vite.config.ts          ├── pom.xml                             │
-│  └── .github/workflows/      └── .github/workflows/                  │
-│       ci.yaml                     ci.yaml                            │
-│         │                           │                                │
-│         └──── release + dispatch ───┘                                │
+│  keycloak-group-role-mapper/     keycloak-customize-login/           │
+│  ├── src/main/java/              ├── spi-login-common/               │
+│  ├── pom.xml                     ├── spi-login-sms/                  │
+│  └── .github/workflows/ci.yaml   ├── iot-campus-login-theme/         │
+│       │                          └── .github/workflows/ci.yaml       │
+│       │                                │                             │
+│       └──── release + dispatch ────────┘                             │
 └──────────────────────┬───────────────────────────────────────────────┘
-                       │ repository_dispatch (theme-released)
+                       │ repository_dispatch (unit-released)
                        ▼
 ┌──────────────────────────────────────────────────────────────────────┐
 │                 keycloakify-starter-builder                          │
 │                                                                      │
-│  themes.json                     ← the only input of the image       │
-│  scripts/manifest.sh             ← read/write/validate the manifest  │
+│  manifest.json        ← the only input of the image                  │
+│  scripts/manifest.sh  ← read/write/validate the manifest             │
 │                                                                      │
-│  1. pin-theme.yaml               ← receives the event                │
-│     scripts/pin-release.sh         verifies the release              │
-│                                    commits version: <tag>            │
+│  1. pin-unit.yaml     ← receives the event, downloads the declared   │
+│     scripts/pin-release.sh  artifacts, records version + sha256      │
 │                                       │                              │
-│  ─────────────────── git commit ────  │ ─────────────────────────    │
+│  ─────────────────── git commit ────  │ ──────────────────────────   │
 │                                       ▼                              │
-│  2. build-image.yaml             ← pure function of the manifest     │
-│     scripts/summary.sh             downloads pinned JARs, builds     │
-│                                    pushes image, writes summary      │
+│  2. build-image.yaml  ← verifies sha256, builds, smoke-tests, pushes │
+│     scripts/smoke.sh                                                 │
+│     scripts/summary.sh                                               │
 └──────────────────────┬───────────────────────────────────────────────┘
                        │ docker push
                        ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│                      GHCR (Container Registry)                       │
-│                                                                      │
-│  ghcr.io/your-org/keycloakify-starter-builder:sha-<manifest commit>  │
-│  ghcr.io/your-org/keycloakify-starter-builder:latest                 │
+│  ghcr.io/<owner>/keycloakify-starter-builder:sha-<full commit>       │
 └──────────────────────┬───────────────────────────────────────────────┘
-                       │ deploy (your choice: docker-compose / k3s)
+                       │ deploy by digest
                        ▼
-┌──────────────────────────────────────────────────────────────────────┐
-│                      Environments                                    │
-│                                                                      │
-│  dev ──── deploy :latest or :sha (auto)                              │
-│  staging ─ promote tested image tag                                  │
-│  prod ──── promote validated tag                                     │
-└──────────────────────────────────────────────────────────────────────┘
+                 environments (dev / staging / prod)
 ```
 
 ## The central contract
 
-**The build is a pure function of committed state.** `build-image.yaml` never asks a theme
-repo what its latest release is; it reads `themes.json` and fetches exactly those tags. That
-single rule is what makes the rest of the design work:
+**The build is a pure function of committed state.** `build-image.yaml` never asks a
+unit repo for its latest release; it reads `manifest.json` and fetches exactly those tags,
+verifying every recorded sha256 before assembling the image. That single rule makes the rest
+work:
 
-- the image contents are reviewable before they exist (the pin is a commit);
+- the image contents are reviewable and byte-pinned before they exist (the pin is a commit);
 - `sha-<commit>` is a truthful tag, so it is a rollback target;
-- a hand edit, a rollback, a Keycloak bump and a theme release all take the same code path;
+- a hand edit, a rollback, a Keycloak bump and a unit release all take the same code path;
 - the build workflow knows nothing about `repository_dispatch`, so it can be run, copied or
   reused on its own.
 
-Everything below follows from it.
+## Unit, not repo or JAR
 
-## Two workflows, one responsibility each
+A manifest entry is a **unit**: one repository released as a set of artifacts that must move
+together. The reason is not tidiness. In `keycloak-customize-login` the FTL template names are
+Java constants in `SmsLoginForm` and the keycloakify theme provides the pages with those exact
+names. Pinned independently, the builder could assemble an image where the authenticator asks
+for a template the theme no longer ships — a broken login page only a human would notice.
+`spi-login-common` and `spi-login-sms` have the same coupling: one runtime classloader, one
+version.
 
-`pin-theme.yaml` reacts to `repository_dispatch` and does exactly one thing: record a released
-tag in `themes.json`. It verifies the release exists, is published, and actually contains
-`{artifact_id}.jar` *before* committing — the point of those checks is to protect the commit,
-not the build. A manifest that records an unbootstrappable version is worse than a failed run.
+So the unit boundary follows the runtime dependency, and the unit boundary is the repository
+boundary. Artifacts a unit does not need to move together (another tenant's theme, an
+unrelated mapper) stay in their own repos.
 
-`build-image.yaml` only reads the manifest. It is triggered by:
+## Two phase model
+
+**`pin-unit.yaml`** reacts to `repository_dispatch`. It verifies the release exists, is
+published, is not a prerelease, and contains every declared artifact, then downloads each
+artifact, hashes it and commits the version and sha256 into `manifest.json`. Failures happen
+before the commit, so the manifest never records something the build could not fetch. The
+digests are captured at pin time: a re-uploaded release asset no longer matches the manifest
+and the build refuses it.
+
+**`build-image.yaml`** only reads the manifest. It is triggered by:
 
 | Trigger | Purpose |
 | --- | --- |
-| `push` to `main` touching `themes.json`, `Dockerfile`, `.dockerignore`, `scripts/manifest.sh` or the workflow itself | hand edits, rollbacks, image recipe changes |
-| `workflow_call` from `pin-theme.yaml` | the automated path, after a pin commit |
+| `push` to `main` touching `manifest.json`, `manifest.schema.json`, `Dockerfile`, `.dockerignore`, `scripts/**` or the workflow | hand edits, rollbacks, image recipe changes |
+| `workflow_call` from `pin-unit.yaml` | the automated path, after a pin commit |
 | `workflow_dispatch` | explicit rebuild of whatever is currently pinned |
 
-`push` is scoped to `main` and to those paths, because a build that publishes `latest` from a
-feature branch or from an unrelated commit is noise.
+The build then: validates the manifest, downloads and digest-checks every artifact, builds
+the image, **boots it** in `smoke.sh` (Keycloak must become ready and every provider id declared
+by a unit must be registered), and only then pushes with provenance and an SBOM. A JAR that
+loads but fails to register its provider passes file-level checks and fails here.
 
 ## Why `workflow_call` instead of "just let the push trigger it"
 
-A commit pushed with the default `GITHUB_TOKEN` **does not trigger workflows**. GitHub does this
-deliberately, to stop a workflow from recursively triggering itself. So a pin committed by
-`pin-theme.yaml` would land on `main` and fire nothing: the manifest would say one thing and the
-registry another.
+A commit pushed with the default `GITHUB_TOKEN` does not trigger workflows. So a pin committed
+by `pin-unit.yaml` would land on `main` and fire nothing: the manifest would say one thing and
+the registry another. `workflow_call` runs the build against the pin commit in the same run,
+with no extra credential.
 
-Three ways out, and the trade-offs that chose the first:
+## Tags, ordering and rollbacks
 
-1. **`workflow_call`** (current). The pin job calls the build as a reusable workflow, passing the
-   new commit. No extra credential, and the pin and its build appear in one run. The `push`
-   trigger still exists for changes a human (or a token) makes.
-2. **Push with a PAT or GitHub App token.** Closest to "the build only watches pushes", but adds a
-   long-lived credential that expires silently and authors the commit as a human account.
-   Switching to it later is a two-line change in `pin-release.sh`.
-3. **`workflow_run` chaining.** No extra secret, but the build runs against the branch tip rather
-   than the exact pin commit, and it still needs a second trigger for hand edits.
+Images are tagged `sha-<full manifest commit>` only. There is no mutable `latest` and no
+concurrency group. Because every tag is unique to its commit:
 
-## Version pinning
+- concurrent builds cannot overwrite each other, and none needs to be queued or cancelled;
+- two pins that arrive together are resolved by the retry/rebase in `pin-release.sh`;
+- a rollback is a manifest edit or a revert, and the registry keeps every old tag as a
+  rollback target;
+- deployments should reference the image **by digest**.
 
-`themes.json` pins an exact release tag per theme. Floating refs (`latest`, `main`, `HEAD`,
-`auto`) are rejected by `scripts/manifest.sh validate` before anything is downloaded, because a
-floating ref makes the image depend on when it was built.
-
-Automation moves the pin rather than removing it. A duplicate dispatch for an already-pinned
-version changes nothing and builds nothing — re-publishing an identical image on every replayed
-event is churn, and `workflow_dispatch` exists when you actually want a rebuild.
-
-Prereleases are skipped rather than pinned, because the theme CI marks `SNAPSHOT` versions as
-prereleases and those should not reach a deployable image.
+An earlier design used a workflow-level concurrency group. GitHub keeps at most one running
+and one pending run per group; a third arrival cancels the pending one, which could silently
+drop a pin. Removing the mutable tag removes the reason for the queue.
 
 ## Supply chain
 
-Registry pushes are tagged by manifest commit, so identical inputs are identifiable and different
-inputs can never collide on one tag. Runs are serialized by `concurrency`, so two simultaneous
-releases cannot interleave pin commits or land out of order on `latest`. The Keycloak base image
-is digest-pinned in `themes.json`, so a moved upstream tag does not silently change the base layer.
+- Artifacts are pinned by tag **and** sha256 in the manifest, and re-verified at build time.
+- The Keycloak base image is pinned by tag and digest in the manifest.
+- The pushed image carries build provenance (`mode=max`) and an SBOM attestation.
+- The registry tag is the full manifest commit, so identical inputs are identifiable and
+  different inputs cannot collide.
+- `scripts/manifest.sh validate` rejects duplicates and floating refs before anything is
+  downloaded.
 
-The operator-facing record of what went into an image is the run summary: one row per theme or
-provider with repository, artifact, exact version, and JAR SHA-256, plus the manifest commit that
-produced it. Because the summary is derived from the pinned manifest, it cannot drift from the
-image.
+## Separation of concerns
+
+Unit repos own source, tests, the version number and the release contract for their artifacts.
+The builder owns assembling verified artifacts into an image, smoke-testing it and publishing
+it. Deployment owns which digest runs where.
+
+## Why not a monorepo?
+
+Units may be owned by different teams and release on different schedules. Separate repos give
+natural access control boundaries. What must not be duplicated is the release contract, and
+that lives once in `release-unit.yaml`; unit repos call it instead of copying it.
 
 ## Scripts
 
 Workflow files hold orchestration; anything that needs a decision lives in `scripts/`, so the
-same rules apply to CI and to a local run and can be shellchecked.
+same rules apply to CI and to a local run.
 
 | File | Used by | Responsibility |
 | --- | --- | --- |
-| `scripts/manifest.sh` | both | the only place that knows the manifest's shape: validate, read pins, rewrite a pin |
-| `scripts/pin-release.sh` | `pin-theme.yaml` | verify a release, commit the pin, push with retry |
+| `scripts/manifest.sh` | all | the only place that knows the manifest's shape |
+| `scripts/pin-release.sh` | `pin-unit.yaml` | verify a release, hash artifacts, commit the pin |
+| `scripts/smoke.sh` | `build-image.yaml` | boot the image, assert provider registration |
 | `scripts/summary.sh` | `build-image.yaml` | render the version/checksum table |
 
 All are invoked as `bash scripts/...` so they do not depend on the executable bit surviving a
 Windows checkout.
-
-## Separation of concerns
-
-Theme repos own UI design, Keycloakify/SPI configuration and building the JAR. The builder repo
-owns assembling JARs into an image and publishing it. Deployment owns which tag runs where.
-
-## Why not a monorepo?
-
-Each tenant's theme may be maintained by a different team or external contractor. Separate repos
-provide natural access control boundaries.

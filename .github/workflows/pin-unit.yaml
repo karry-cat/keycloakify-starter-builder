@@ -1,21 +1,19 @@
-name: pin theme version
+name: pin unit version
 
-# Receives a theme release and does exactly one thing: record the released tag
-# in themes.json and push that commit. Building is not its business — it hands
-# the new commit to build-image.yaml.
+# Receives a unit release and does exactly one thing: record the released tag
+# and the digest of every artifact in manifest.json, then push that commit.
+# Building is not its business — it hands the new commit to build-image.yaml.
+#
+# No workflow-level concurrency: two pins that arrive together are resolved by
+# the retry/rebase in scripts/pin-release.sh, and with no mutable image tag
+# there is nothing for concurrent builds to race on.
 
 on:
     repository_dispatch:
-        types: [theme-released]
+        types: [unit-released]
 
 permissions:
     contents: read
-
-# One pin at a time: two releases landing together would otherwise fight over
-# the same branch tip.
-concurrency:
-    group: pin-theme-${{ github.ref }}
-    cancel-in-progress: false
 
 defaults:
     run:
@@ -39,7 +37,6 @@ jobs:
                   GH_TOKEN: ${{ secrets.THEME_READ_TOKEN }}
                   RELEASE_REPO: ${{ github.event.client_payload.repo }}
                   RELEASE_VERSION: ${{ github.event.client_payload.version }}
-                  RELEASE_ARTIFACT: ${{ github.event.client_payload.artifact_id }}
               run: bash scripts/pin-release.sh
 
     build:

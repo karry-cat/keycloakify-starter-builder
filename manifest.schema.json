@@ -1,0 +1,85 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["schemaVersion", "keycloak", "units"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Editor hint pointing at this file; validation ignores it"
+    },
+    "schemaVersion": {
+      "const": 2,
+      "description": "Manifest format version. Bump only for a breaking shape change."
+    },
+    "keycloak": {
+      "type": "object",
+      "required": ["version", "digest"],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+          "description": "Base Keycloak image tag, without the digest (e.g. '26.4.2')"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "Digest of the base image. A moved upstream tag must never change the base layer."
+        }
+      },
+      "additionalProperties": false
+    },
+    "units": {
+      "type": "array",
+      "description": "A unit is one repository released as a set of artifacts that must move together.",
+      "items": {
+        "type": "object",
+        "required": ["repo", "kind", "version", "artifacts"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "pattern": "^[^/]+/[^/]+$",
+            "description": "GitHub owner/repo that publishes the release"
+          },
+          "kind": {
+            "enum": ["provider", "theme", "bundle"],
+            "description": "provider: SPI jar(s); theme: keycloakify theme jar; bundle: both, shipped as one version"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+            "description": "Exact release tag (e.g. 'v1.1.1'). Never 'latest' or a branch name."
+          },
+          "artifacts": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["name"],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]+\\.jar$",
+                  "description": "Exact release asset filename; copied into providers/ under this name"
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "Digest of the release asset. Verified at build time when present; pin-release.sh fills it in."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "providers": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Provider ids this unit registers, checked against the running image by scripts/smoke.sh"
+          }
+        },
+        "additionalProperties": false
+      },
+      "minItems": 1
+    }
+  },
+  "additionalProperties": false
+}

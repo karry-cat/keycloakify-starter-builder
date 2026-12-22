@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Always supplied by CI from themes.json (`keycloak_version`, digest-pinned).
+# Always supplied by CI from manifest.json (`keycloak-ref`, tag@digest).
 # Deliberately has no default: a local build must state the base explicitly
 # rather than silently fall back to a stale version.
 ARG KEYCLOAK_VERSION

@@ -1,0 +1,75 @@
+name: publish release
+
+# Reusable workflow for a unit repo (provider, theme or bundle). Callers build
+# and test in their own job, upload the release files as an artifact, then call
+# this to create the GitHub release and tell the builder that a unit was released.
+#
+# The caller owns build and version checks; this owns the release contract so
+# that every unit dispatches the same payload and the builder stays the only
+# place that knows how an image is assembled.
+
+on:
+    workflow_call:
+        inputs:
+            tag:
+                description: "Release tag, e.g. v1.2.0 (must equal the project version)"
+                type: string
+                required: true
+            artifact_name:
+                description: "Name of the uploaded actions artifact holding the files"
+                type: string
+                required: true
+            files:
+                description: "Space-separated paths inside the artifacts directory"
+                type: string
+                required: true
+            builder_repo:
+                description: "owner/repo of the builder"
+                type: string
+                required: false
+                default: karry-cat/keycloakify-starter-builder
+        secrets:
+            DISPATCH_TOKEN:
+                description: "Token allowed to dispatch unit-released to the builder"
+                required: true
+
+permissions:
+    contents: read
+
+jobs:
+    publish:
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - name: Download release files
+              uses: actions/download-artifact@v4
+              with:
+                  name: ${{ inputs.artifact_name }}
+                  path: dist
+
+            - name: Create GitHub release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  TAG: ${{ inputs.tag }}
+                  FILES: ${{ inputs.files }}
+              run: |
+                  set -euo pipefail
+                  paths=()
+                  for f in $FILES; do
+                      [ -s "dist/$f" ] || { echo "::error::release file dist/$f is missing or empty"; exit 1; }
+                      paths+=("dist/$f")
+                  done
+                  gh release create "$TAG" --title "$TAG" --generate-notes "${paths[@]}"
+
+            - name: Dispatch release to builder
+              env:
+                  GH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+                  BUILDER_REPO: ${{ inputs.builder_repo }}
+                  RELEASE_REPO: ${{ github.repository }}
+                  RELEASE_VERSION: ${{ inputs.tag }}
+              run: |
+                  set -euo pipefail
+                  jq -n --arg repo "$RELEASE_REPO" --arg version "$RELEASE_VERSION" \
+                      '{event_type: "unit-released", client_payload: {repo: $repo, version: $version}}' \
+                  | gh api -X POST "repos/$BUILDER_REPO/dispatches" --input -

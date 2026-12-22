@@ -1,27 +1,31 @@
 name: build image
 
-# Builds the Keycloak image from whatever themes.json pins.
+# Builds the Keycloak image from whatever manifest.json pins.
 #
 # This workflow is a pure function of committed state: it never talks to a
-# theme repo's release API to decide *what* to build, so a hand edit, a
-# rollback, and a theme release all take the same path.
+# unit repo's release API to decide *what* to build, so a hand edit, a
+# rollback and a unit release all take the same path. Every artifact is
+# verified by sha256 when the manifest records one.
 #
 # Reached three ways:
 #   push to main        hand edits to the manifest, the Dockerfile, or this file
-#   workflow_call       from pin-theme.yaml, right after it commits a pin.
+#   workflow_call       from pin-unit.yaml, right after it commits a pin.
 #                       (A push made with GITHUB_TOKEN does not trigger
-#                       workflows, so the pin workflow calls this explicitly
-#                       instead of relying on the push event.)
+#                       workflows, so the pin workflow calls this explicitly.)
 #   workflow_dispatch   manual rebuild of the current manifest
+#
+# No concurrency group: every image is tagged with the full manifest commit, so
+# two builds never contend for a mutable tag and none has to be dropped.
 
 on:
     push:
         branches: [main]
         paths:
-            - themes.json
+            - manifest.json
+            - manifest.schema.json
             - Dockerfile
             - .dockerignore
-            - scripts/manifest.sh
+            - scripts/**
             - .github/workflows/build-image.yaml
     workflow_call:
         inputs:
@@ -30,13 +34,13 @@ on:
                 type: string
                 required: false
             dry_run:
-                description: "Build without pushing"
+                description: "Build and smoke-test without pushing"
                 type: boolean
                 default: false
     workflow_dispatch:
         inputs:
             dry_run:
-                description: "Build without pushing (for testing)"
+                description: "Build and smoke-test without pushing (for testing)"
                 type: boolean
                 default: false
 
@@ -47,12 +51,6 @@ permissions:
 env:
     REGISTRY: ghcr.io
     IMAGE_NAME: ${{ github.repository }}
-
-# Serialize: builds publishing `latest` must not finish out of order, or an
-# older manifest could win the tag.
-concurrency:
-    group: build-image-${{ github.ref }}
-    cancel-in-progress: false
 
 defaults:
     run:
@@ -76,49 +74,61 @@ jobs:
               run: |
                   set -euo pipefail
                   echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-                  echo "short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
-            - name: Read Keycloak version
+            - name: Read Keycloak base
               id: manifest
-              run: echo "keycloak_version=$(bash scripts/manifest.sh keycloak-version)" >> "$GITHUB_OUTPUT"
+              run: |
+                  set -euo pipefail
+                  echo "keycloak_ref=$(bash scripts/manifest.sh keycloak-ref)" >> "$GITHUB_OUTPUT"
+                  echo "providers=$(bash scripts/manifest.sh provider-ids | paste -sd, -)" >> "$GITHUB_OUTPUT"
 
-            - name: Download pinned JARs
-              id: jars
+            # Downloads every pinned artifact, checks its digest against the
+            # manifest (when recorded), and stages it for the Docker build.
+            - name: Download and verify artifacts
+              id: artifacts
               env:
                   GH_TOKEN: ${{ secrets.THEME_READ_TOKEN }}
               run: |
                   set -euo pipefail
 
-                  mkdir -p themes
-                  pinned_jars="$RUNNER_TEMP/pinned-jars.tsv"
-                  : > "$pinned_jars"
+                  mkdir -p providers
+                  pinned="$RUNNER_TEMP/pinned-artifacts.tsv"
+                  : > "$pinned"
 
-                  # Read from process substitution, not `... | while read`: a
-                  # pipeline would run this loop in a subshell, where `exit 1`
-                  # fails to fail the step.
-                  while IFS=$'\t' read -r repo artifact version; do
-                      echo "::group::$repo @ $version"
+                  # Process substitution, not `... | while read`: a pipeline runs
+                  # the loop in a subshell, where `exit 1` fails to fail the step.
+                  while IFS=$'\t' read -r repo _kind version; do
+                      while IFS=$'\t' read -r name sha; do
+                          [ -n "$name" ] || continue
+                          echo "::group::$repo @ $version — $name"
 
-                      tmp=$(mktemp -d)
-                      gh release download "$version" \
-                          --repo "$repo" \
-                          --pattern "${artifact}.jar" \
-                          --dir "$tmp"
+                          tmp=$(mktemp -d)
+                          gh release download "$version" \
+                              --repo "$repo" \
+                              --pattern "$name" \
+                              --dir "$tmp"
 
-                      jar="$tmp/${artifact}.jar"
-                      [ -s "$jar" ] || { echo "::error::${artifact}.jar is missing or empty in $repo@$version"; exit 1; }
-                      unzip -l "$jar" META-INF/MANIFEST.MF > /dev/null 2>&1 \
-                          || { echo "::error::${artifact}.jar from $repo@$version is not a valid JAR"; exit 1; }
+                          file="$tmp/$name"
+                          [ -s "$file" ] || { echo "::error::$name is missing or empty in $repo@$version"; exit 1; }
+                          unzip -l "$file" META-INF/MANIFEST.MF > /dev/null 2>&1 \
+                              || { echo "::error::$name from $repo@$version is not a valid JAR"; exit 1; }
 
-                      digest=$(sha256sum "$jar" | cut -d' ' -f1)
-                      mv "$jar" "themes/${artifact}.jar"
-                      printf '%s\t%s\t%s\t%s\n' "$repo" "$artifact" "$version" "$digest" >> "$pinned_jars"
+                          digest=$(sha256sum "$file" | cut -d' ' -f1)
+                          if [ -n "$sha" ]; then
+                              [ "$digest" = "$sha" ] \
+                                  || { echo "::error::$name from $repo@$version has sha256 $digest, manifest pins $sha"; exit 1; }
+                          else
+                              echo "::warning::$name has no sha256 in manifest.json — recording $digest; run scripts/pin-release.sh to pin it"
+                          fi
 
-                      echo "sha256  $digest"
-                      echo "::endgroup::"
+                          mv "$file" "providers/$name"
+                          printf '%s\t%s\t%s\t%s\t%s\n' "$repo" "$_kind" "$version" "$name" "$digest" >> "$pinned"
+                          echo "sha256  $digest"
+                          echo "::endgroup::"
+                      done < <(bash scripts/manifest.sh artifacts "$repo")
                   done < <(bash scripts/manifest.sh pins)
 
-                  echo "pinned_jars=$pinned_jars" >> "$GITHUB_OUTPUT"
+                  echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v3
@@ -136,30 +146,52 @@ jobs:
               uses: docker/metadata-action@v5
               with:
                   images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-                  # sha-<manifest commit> so one tag can never mean two sets of
-                  # JARs: the commit is the manifest that pins the versions.
+                  # sha-<full manifest commit> so one tag can never mean two sets
+                  # of JARs, and the tag is long enough to be an identity.
                   tags: |
-                      type=raw,value=sha-${{ steps.commit.outputs.short }}
-                      type=raw,value=latest
+                      type=raw,value=sha-${{ steps.commit.outputs.sha }}
 
-            - name: Build and push
+            - name: Build image locally
               uses: docker/build-push-action@v6
               with:
                   context: .
-                  push: ${{ inputs.dry_run != true }}
+                  load: true
+                  push: false
                   tags: ${{ steps.meta.outputs.tags }}
-                  labels: ${{ steps.meta.outputs.labels }}
                   build-args: |
-                      KEYCLOAK_VERSION=${{ steps.manifest.outputs.keycloak_version }}
+                      KEYCLOAK_VERSION=${{ steps.manifest.outputs.keycloak_ref }}
                   cache-from: type=gha
                   cache-to: type=gha,mode=max
 
-            - name: Summary
-              if: always() && steps.jars.outcome == 'success'
+            - name: Smoke test image
               env:
-                  PINNED_JARS: ${{ steps.jars.outputs.pinned_jars }}
-                  KEYCLOAK_VERSION: ${{ steps.manifest.outputs.keycloak_version }}
+                  IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+                  EXPECTED_PROVIDERS: ${{ steps.manifest.outputs.providers }}
+              run: bash scripts/smoke.sh "$(printf '%s\n' "$IMAGE_TAGS" | head -1)"
+
+            # Second pass reuses the cache; it only adds the push plus the
+            # provenance and SBOM attestations that require a registry push.
+            - name: Push image
+              id: push
+              if: ${{ inputs.dry_run != true }}
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  push: true
+                  tags: ${{ steps.meta.outputs.tags }}
+                  build-args: |
+                      KEYCLOAK_VERSION=${{ steps.manifest.outputs.keycloak_ref }}
+                  cache-from: type=gha
+                  cache-to: type=gha,mode=max
+                  provenance: mode=max
+                  sbom: true
+
+            - name: Summary
+              if: always() && steps.artifacts.outcome == 'success'
+              env:
+                  PINNED_ARTIFACTS: ${{ steps.artifacts.outputs.pinned }}
+                  KEYCLOAK_REF: ${{ steps.manifest.outputs.keycloak_ref }}
                   IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
                   MANIFEST_COMMIT: ${{ steps.commit.outputs.sha }}
-                  PUSHED: ${{ inputs.dry_run != true }}
+                  PUSHED: ${{ inputs.dry_run != true && steps.push.outcome == 'success' }}
               run: bash scripts/summary.sh

@@ -1,0 +1,43 @@
+{
+  "$schema": "./manifest.schema.json",
+  "schemaVersion": 2,
+  "keycloak": {
+    "version": "26.4.2",
+    "digest": "sha256:3617b09bb4b7510a8d8d9b9fc5707399e2d70688dbcc2f8fb013a144829be1b9"
+  },
+  "units": [
+    {
+      "repo": "karry-cat/keycloakify-starter-new",
+      "kind": "theme",
+      "version": "v0.0.2",
+      "artifacts": [
+        {
+          "name": "keycloak-theme-example-corp.jar",
+          "sha256": "298de6cc56fd94bdc00b8e88d0174b225f694678998b997ddec2bc12f1e1c62e"
+        }
+      ]
+    },
+    {
+      "repo": "karry-cat/keycloak-group-role-mapper",
+      "kind": "provider",
+      "version": "v1.1.1",
+      "artifacts": [
+        {
+          "name": "keycloak-group-role-mapper.jar",
+          "sha256": "5b28e151349b2287599e343d2f5487f749fa91cc15284dbf0efa132d9cc6cd1a"
+        }
+      ],
+      "providers": ["group-roles-mapper"]
+    },
+    {
+      "repo": "karry-cat/iot-campus-admin-login-front",
+      "kind": "theme",
+      "version": "v1.0.1",
+      "artifacts": [
+        {
+          "name": "iot-campus-admin-login-front.jar"
+        }
+      ]
+    }
+  ]
+}
