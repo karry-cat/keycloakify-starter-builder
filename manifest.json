@@ -20,14 +20,16 @@
     {
       "repo": "karry-cat/keycloak-group-role-mapper",
       "kind": "provider",
-      "version": "v1.1.1",
+      "version": "v1.1.4",
       "artifacts": [
         {
           "name": "keycloak-group-role-mapper.jar",
-          "sha256": "5b28e151349b2287599e343d2f5487f749fa91cc15284dbf0efa132d9cc6cd1a"
+          "sha256": "f62a974f8e9668aeb75d2e58fd295d39cb4f90fc536988514a8932762f37b62d"
         }
       ],
-      "providers": ["group-roles-mapper"]
+      "providers": [
+        "group-roles-mapper"
+      ]
     },
     {
       "repo": "karry-cat/iot-campus-admin-login-front",
