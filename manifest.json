@@ -20,11 +20,11 @@
     {
       "repo": "karry-cat/keycloak-group-role-mapper",
       "kind": "provider",
-      "version": "v1.1.4",
+      "version": "v1.1.5",
       "artifacts": [
         {
           "name": "keycloak-group-role-mapper.jar",
-          "sha256": "f62a974f8e9668aeb75d2e58fd295d39cb4f90fc536988514a8932762f37b62d"
+          "sha256": "99e0688348c4e2d7c39171a2d6278ff90db5d6992e2b8cc5f6bb3a5a7593bd66"
         }
       ],
       "providers": [
